@@ -4,13 +4,11 @@ import android.os.SystemClock
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -21,6 +19,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -65,6 +64,13 @@ private const val EMIT_INTERVAL_MS = 33L
 private const val FLING_DURATION_MS = 450
 private const val FLING_PROJECTION_SECONDS = 0.25f
 
+private class RulerPositionSync {
+    var initialized = false
+    var lastPosition = 0f
+    var lastDragging = false
+    var lastAnimating = false
+}
+
 /**
  * Scrolling exposure ruler shared by the ISO and Shutter Speed Pro panels.
  *
@@ -106,6 +112,9 @@ fun ProExposureRuler(
     val currentOnPositionChangeFinished by rememberUpdatedState(onPositionChangeFinished)
 
     val stopPositions = remember(majorTicks) { majorTicks.map { it.position } }
+    val tickLabels = remember(majorTicks, textMeasurer, labelStyle) {
+        majorTicks.map { tick -> textMeasurer.measure(tick.label, labelStyle) }
+    }
 
     var rawPosition by remember { mutableFloatStateOf(position) }
     var displayPosition by remember { mutableFloatStateOf(position) }
@@ -113,13 +122,24 @@ fun ProExposureRuler(
     var animating by remember { mutableStateOf(false) }
     var lastEmitMs by remember { mutableLongStateOf(0L) }
     var motionJob by remember { mutableStateOf<Job?>(null) }
+    val positionSync = remember { RulerPositionSync() }
 
     // External values (live metering in AUTO, or a committed manual value) only
     // move the scale while the user is not touching or flinging it.
-    LaunchedEffect(position, dragging, animating) {
-        if (!dragging && !animating) {
-            rawPosition = position
-            displayPosition = position
+    SideEffect {
+        if (!positionSync.initialized ||
+            positionSync.lastPosition != position ||
+            positionSync.lastDragging != dragging ||
+            positionSync.lastAnimating != animating
+        ) {
+            positionSync.initialized = true
+            positionSync.lastPosition = position
+            positionSync.lastDragging = dragging
+            positionSync.lastAnimating = animating
+            if (!dragging && !animating) {
+                rawPosition = position
+                displayPosition = position
+            }
         }
     }
 
@@ -245,86 +265,94 @@ fun ProExposureRuler(
                     }
                 }
             }
-    ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val heightPx = size.height
-            val pxPerUnit = (heightPx / unitsPerScreen.coerceAtLeast(0.001f))
-                .coerceAtLeast(0.001f)
-            val railX = RailInset.toPx()
-            val pointerY = heightPx / 2f
-            val majorLength = MajorTickLength.toPx()
-            val minorLength = MinorTickLength.toPx()
-            val labelX = railX + majorLength + LabelGap.toPx()
-
-            // Vertical rail.
-            drawLine(
-                color = ProYellow.copy(alpha = 0.55f),
-                start = Offset(railX, 0f),
-                end = Offset(railX, heightPx),
-                strokeWidth = 1.5.dp.toPx(),
-                cap = StrokeCap.Round
-            )
-
-            // Short third-stop guides; never snap targets.
-            minorTicks.forEach { tick ->
-                val y = pointerY + (tick - displayPosition) * pxPerUnit
-                if (y >= -minorLength && y <= heightPx + minorLength) {
-                    drawLine(
-                        color = ProYellow.copy(alpha = 0.35f),
-                        start = Offset(railX, y),
-                        end = Offset(railX + minorLength, y),
-                        strokeWidth = 1.dp.toPx(),
-                        cap = StrokeCap.Round
-                    )
+            .drawWithCache {
+                val heightPx = size.height
+                val pxPerUnit = (heightPx / unitsPerScreen.coerceAtLeast(0.001f))
+                    .coerceAtLeast(0.001f)
+                val railX = RailInset.toPx()
+                val pointerY = heightPx / 2f
+                val majorLength = MajorTickLength.toPx()
+                val minorLength = MinorTickLength.toPx()
+                val labelX = railX + majorLength + LabelGap.toPx()
+                val railStrokeWidth = 1.5.dp.toPx()
+                val minorStrokeWidth = 1.dp.toPx()
+                val majorStrokeWidth = 1.5.dp.toPx()
+                val labelHideRadius = 16.dp.toPx()
+                val tipX = railX + majorLength + 1.dp.toPx()
+                val notchX = tipX + ArrowNotch.toPx()
+                val tailX = tipX + ArrowTailLength.toPx()
+                val halfHeight = ArrowHalfHeight.toPx()
+                val shaftHalf = ArrowShaftHalfHeight.toPx()
+                val arrow = Path().apply {
+                    moveTo(tipX, pointerY)
+                    lineTo(notchX, pointerY - halfHeight)
+                    lineTo(notchX, pointerY - shaftHalf)
+                    lineTo(tailX, pointerY - shaftHalf)
+                    lineTo(tailX, pointerY + shaftHalf)
+                    lineTo(notchX, pointerY + shaftHalf)
+                    lineTo(notchX, pointerY + halfHeight)
+                    close()
                 }
-            }
 
-            // Standard stops with labels. The label under the pointer is hidden
-            // so the fixed arrow stays clean; the value card shows that value.
-            majorTicks.forEach { tick ->
-                val y = pointerY + (tick.position - displayPosition) * pxPerUnit
-                if (y >= -majorLength && y <= heightPx + majorLength) {
+                onDrawBehind {
+                    val currentPosition = displayPosition
+
+                    // Vertical rail.
                     drawLine(
-                        color = ProYellow.copy(alpha = 0.9f),
-                        start = Offset(railX, y),
-                        end = Offset(railX + majorLength, y),
-                        strokeWidth = 1.5.dp.toPx(),
+                        color = ProYellow.copy(alpha = 0.55f),
+                        start = Offset(railX, 0f),
+                        end = Offset(railX, heightPx),
+                        strokeWidth = railStrokeWidth,
                         cap = StrokeCap.Round
                     )
 
-                    if (abs(y - pointerY) > 16.dp.toPx()) {
-                        val layout = textMeasurer.measure(tick.label, labelStyle)
-                        val halfLabelHeight = layout.size.height / 2f
-                        // Keep edge labels fully inside the ruler instead of
-                        // clipping them at the top and bottom.
-                        if (y - halfLabelHeight >= 0f && y + halfLabelHeight <= heightPx) {
-                            drawText(
-                                textLayoutResult = layout,
-                                topLeft = Offset(labelX, y - halfLabelHeight)
+                    // Short third-stop guides; never snap targets.
+                    for (i in minorTicks.indices) {
+                        val tick = minorTicks[i]
+                        val y = pointerY + (tick - currentPosition) * pxPerUnit
+                        if (y >= -minorLength && y <= heightPx + minorLength) {
+                            drawLine(
+                                color = ProYellow.copy(alpha = 0.35f),
+                                start = Offset(railX, y),
+                                end = Offset(railX + minorLength, y),
+                                strokeWidth = minorStrokeWidth,
+                                cap = StrokeCap.Round
                             )
                         }
                     }
+
+                    // Standard stops with labels. The label under the pointer is hidden
+                    // so the fixed arrow stays clean; the value card shows that value.
+                    for (i in majorTicks.indices) {
+                        val tick = majorTicks[i]
+                        val y = pointerY + (tick.position - currentPosition) * pxPerUnit
+                        if (y >= -majorLength && y <= heightPx + majorLength) {
+                            drawLine(
+                                color = ProYellow.copy(alpha = 0.9f),
+                                start = Offset(railX, y),
+                                end = Offset(railX + majorLength, y),
+                                strokeWidth = majorStrokeWidth,
+                                cap = StrokeCap.Round
+                            )
+
+                            if (abs(y - pointerY) > labelHideRadius) {
+                                val layout = tickLabels[i]
+                                val halfLabelHeight = layout.size.height / 2f
+                                // Keep edge labels fully inside the ruler instead of
+                                // clipping them at the top and bottom.
+                                if (y - halfLabelHeight >= 0f && y + halfLabelHeight <= heightPx) {
+                                    drawText(
+                                        textLayoutResult = layout,
+                                        topLeft = Offset(labelX, y - halfLabelHeight)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Fixed left-pointing arrow at the pointer row.
+                    drawPath(path = arrow, color = ProYellow)
                 }
             }
-
-            // Fixed left-pointing arrow at the pointer row.
-            val tipX = railX + majorLength + 1.dp.toPx()
-            val notchX = tipX + ArrowNotch.toPx()
-            val tailX = tipX + ArrowTailLength.toPx()
-            val halfHeight = ArrowHalfHeight.toPx()
-            val shaftHalf = ArrowShaftHalfHeight.toPx()
-
-            val arrow = Path().apply {
-                moveTo(tipX, pointerY)
-                lineTo(notchX, pointerY - halfHeight)
-                lineTo(notchX, pointerY - shaftHalf)
-                lineTo(tailX, pointerY - shaftHalf)
-                lineTo(tailX, pointerY + shaftHalf)
-                lineTo(notchX, pointerY + shaftHalf)
-                lineTo(notchX, pointerY + halfHeight)
-                close()
-            }
-            drawPath(path = arrow, color = ProYellow)
-        }
-    }
+    )
 }

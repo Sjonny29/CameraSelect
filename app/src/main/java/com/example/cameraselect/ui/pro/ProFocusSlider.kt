@@ -3,13 +3,11 @@ package com.example.cameraselect.ui.pro
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -26,6 +24,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -34,6 +33,7 @@ import com.example.cameraselect.capture.CameraCaptureController
 import com.example.cameraselect.model.ManualCameraSettings
 import com.example.cameraselect.model.ManualCameraValues
 import com.example.cameraselect.model.ManualCapabilities
+import kotlin.math.roundToInt
 
 /**
  * Horizontal manual focus slider showing distance from minimum focus distance to infinity (∞),
@@ -157,84 +157,84 @@ fun ProFocusSlider(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     // Slider Column with floating value badge
-                    BoxWithConstraints(
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        val badgeWidthDp = 50.dp
-                        val minX = 0.dp
-                        val maxX = (this.maxWidth - badgeWidthDp).coerceAtLeast(0.dp)
-                        val calculatedX = (this.maxWidth * sliderPos) - (badgeWidthDp / 2)
-                        val clampedX = calculatedX.coerceIn(minX, maxX)
-
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            // Floating value badge above thumb
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(24.dp)
-                            ) {
-                                Surface(
-                                    shape = RoundedCornerShape(6.dp),
-                                    color = ProYellow,
-                                    contentColor = Color.Black,
-                                    modifier = Modifier.offset(x = clampedX)
-                                ) {
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier
-                                            .width(badgeWidthDp)
-                                            .padding(vertical = 2.dp)
-                                    ) {
-                                        Text(
-                                            text = formattedValue,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            fontFamily = FontFamily.Monospace
-                                        )
+                    Column(modifier = Modifier.weight(1f)) {
+                        // Floating value badge above thumb
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(24.dp)
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = ProYellow,
+                                contentColor = Color.Black,
+                                modifier = Modifier.layout { measurable, constraints ->
+                                    val badgeWidthPx = 50.dp.toPx()
+                                    val maxX = (constraints.maxWidth - badgeWidthPx).coerceAtLeast(0f)
+                                    val x = (constraints.maxWidth * sliderPos - badgeWidthPx / 2f)
+                                        .coerceIn(0f, maxX)
+                                        .roundToInt()
+                                    val placeable = measurable.measure(constraints)
+                                    layout(placeable.width, placeable.height) {
+                                        placeable.place(x, 0)
                                     }
                                 }
-                            }
-
-                            Spacer(modifier = Modifier.height(2.dp))
-
-                            // Min Label | Slider | Infinity Label
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text(
-                                    text = minText,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = Color.White.copy(alpha = 0.85f),
-                                    modifier = Modifier.padding(end = 4.dp)
-                                )
-
-                                Slider(
-                                    value = sliderPos,
-                                    onValueChange = { newPos ->
-                                        val targetDioptres = (1f - newPos) * maxDioptres
-                                        onFocusChanged(targetDioptres)
-                                    },
-                                    valueRange = 0f..1f,
-                                    colors = SliderDefaults.colors(
-                                        thumbColor = ProYellow,
-                                        activeTrackColor = ProYellow,
-                                        inactiveTrackColor = Color.White.copy(alpha = 0.25f)
-                                    ),
-                                    modifier = Modifier.weight(1f)
-                                )
-
-                                Text(
-                                    text = maxText,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = Color.White.copy(alpha = 0.85f),
-                                    modifier = Modifier.padding(start = 4.dp)
-                                )
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .width(50.dp)
+                                        .padding(vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = formattedValue,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = FontFamily.Monospace
+                                    )
+                                }
                             }
+                        }
+
+                        Spacer(modifier = Modifier.height(2.dp))
+
+                        // Min Label | Slider | Infinity Label
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = minText,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
+                                color = Color.White.copy(alpha = 0.85f),
+                                modifier = Modifier.padding(end = 4.dp)
+                            )
+
+                            Slider(
+                                value = sliderPos,
+                                onValueChange = { newPos ->
+                                    val targetDioptres = (1f - newPos) * maxDioptres
+                                    onFocusChanged(targetDioptres)
+                                },
+                                valueRange = 0f..1f,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = ProYellow,
+                                    activeTrackColor = ProYellow,
+                                    inactiveTrackColor = Color.White.copy(alpha = 0.25f)
+                                ),
+                                modifier = Modifier.weight(1f)
+                            )
+
+                            Text(
+                                text = maxText,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
+                                color = Color.White.copy(alpha = 0.85f),
+                                modifier = Modifier.padding(start = 4.dp)
+                            )
                         }
                     }
 

@@ -53,7 +53,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -69,6 +68,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -86,6 +86,8 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.CornerRadius
@@ -107,7 +109,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.State
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -123,6 +125,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -134,6 +137,7 @@ import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -144,23 +148,38 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.cameraselect.capture.AeFlashState
+import com.example.cameraselect.capture.AffineTransform2D
 import com.example.cameraselect.capture.AutoFlashDecision
+import com.example.cameraselect.capture.AutoFocusAnalyzer
 import com.example.cameraselect.capture.CameraCaptureController
 import com.example.cameraselect.capture.CameraCaptureManager
+import com.example.cameraselect.capture.CameraCoordinateMapper
 import com.example.cameraselect.capture.FlashAeMode
 import com.example.cameraselect.capture.FlashDecisionReason
 import com.example.cameraselect.capture.FlashLampMode
+import com.example.cameraselect.capture.FaceObservation
+import com.example.cameraselect.capture.FaceSelectionTracker
+import com.example.cameraselect.capture.FaceTrackingSnapshot
+import com.example.cameraselect.capture.MeteringRegionPlanner
+import com.example.cameraselect.capture.NormalizedPointF
+import com.example.cameraselect.capture.NormalizedRectF
 import com.example.cameraselect.capture.RearFlashPlanner
+import com.example.cameraselect.capture.SensorBounds
 import com.example.cameraselect.capture.VideoRatePlan
+import com.example.cameraselect.model.AutoFocusMode
 import com.example.cameraselect.model.CameraLensInfo
 import com.example.cameraselect.model.CaptureMode
+import com.example.cameraselect.model.DetectedFaceOverlay
+import com.example.cameraselect.model.FocusOverlayState
 import com.example.cameraselect.model.LensFacing
 import com.example.cameraselect.model.ManualCameraSettings
 import com.example.cameraselect.model.ManualCameraValues
 import com.example.cameraselect.model.ManualCapabilities
 import com.example.cameraselect.model.ManualControlTarget
 import com.example.cameraselect.model.PhotoFormat
+import com.example.cameraselect.model.TrackedObjectOverlay
 import com.example.cameraselect.model.VideoStandard
+import com.example.cameraselect.ui.AutoFocusVisualOverlay
 import com.example.cameraselect.ui.CameraSettingsDialog
 import com.example.cameraselect.ui.pro.ProCameraDock
 import com.example.cameraselect.ui.pro.ProControlPanel
@@ -324,15 +343,45 @@ fun OisNotDetectedBadge(modifier: Modifier = Modifier) {
 }
 
 @Composable
+fun AfNotDetectedBadge(modifier: Modifier = Modifier) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = Color.Black.copy(alpha = 0.6f),
+        contentColor = Color.White,
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Default.Warning,
+                contentDescription = null,
+                tint = Color(0xFFFF3B30),
+                modifier = Modifier.size(20.dp)
+            )
+            Text(
+                text = "AF not found",
+                color = Color.White,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+    }
+}
+
+@Composable
 fun SimulatedScreenFlashOverlay(
     isScreenFlashActive: Boolean,
     modifier: Modifier = Modifier
 ) {
+    if (!isScreenFlashActive) return
     val context = LocalContext.current
+    val activity = context as? Activity
 
-    DisposableEffect(isScreenFlashActive) {
-        val activity = context as? Activity
-        if (activity != null && isScreenFlashActive) {
+    if (activity != null) {
+        DisposableEffect(activity) {
             val window = activity.window
             val params = window.attributes
             val previousBrightness = params.screenBrightness
@@ -343,57 +392,63 @@ fun SimulatedScreenFlashOverlay(
                 params.screenBrightness = previousBrightness
                 window.attributes = params
             }
-        } else {
-            onDispose {}
         }
     }
 
-    if (isScreenFlashActive) {
-        Canvas(modifier = modifier.fillMaxSize()) {
-            val w = size.width
-            val h = size.height
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .drawWithCache {
+                val w = size.width
+                val h = size.height
 
-            // Calculate border thickness for screen flash frame (~16% of screen dimension)
-            val borderHoriz = minOf(w, h) * 0.16f
-            val borderVert = minOf(w, h) * 0.16f
+                // Calculate border thickness for screen flash frame (~16% of screen dimension)
+                val borderHoriz = minOf(w, h) * 0.16f
+                val borderVert = borderHoriz
+                val cornerRadiusPx = 24.dp.toPx()
 
-            // Frame Path: Outer screen rect minus inner rounded rect
-            val framePath = Path().apply {
-                fillType = PathFillType.EvenOdd
-                addRect(Rect(0f, 0f, w, h))
-                addRoundRect(
-                    RoundRect(
-                        rect = Rect(borderHoriz, borderVert, w - borderHoriz, h - borderVert),
-                        cornerRadius = CornerRadius(24.dp.toPx(), 24.dp.toPx())
+                // Frame Path: Outer screen rect minus inner rounded rect
+                val framePath = Path().apply {
+                    fillType = PathFillType.EvenOdd
+                    addRect(Rect(0f, 0f, w, h))
+                    addRoundRect(
+                        RoundRect(
+                            rect = Rect(borderHoriz, borderVert, w - borderHoriz, h - borderVert),
+                            cornerRadius = CornerRadius(cornerRadiusPx, cornerRadiusPx)
+                        )
                     )
-                )
+                }
+
+                val innerTopLeft = Offset(borderHoriz, borderVert)
+                val innerSize = androidx.compose.ui.geometry.Size(w - 2 * borderHoriz, h - 2 * borderVert)
+                val innerCornerRadius = CornerRadius(cornerRadiusPx, cornerRadiusPx)
+                val innerTint = Color.White.copy(alpha = 0.12f)
+                val innerBorder = Color.White.copy(alpha = 0.45f)
+                val innerStroke = Stroke(width = 2.dp.toPx())
+
+                onDrawBehind {
+                    // Draw bright solid white outer illumination frame
+                    drawPath(path = framePath, color = Color.White)
+
+                    // Draw translucent inner preview window (12% white tint) so live camera feed remains clearly visible
+                    drawRoundRect(
+                        color = innerTint,
+                        topLeft = innerTopLeft,
+                        size = innerSize,
+                        cornerRadius = innerCornerRadius
+                    )
+
+                    // Inner subtle accent border
+                    drawRoundRect(
+                        color = innerBorder,
+                        topLeft = innerTopLeft,
+                        size = innerSize,
+                        cornerRadius = innerCornerRadius,
+                        style = innerStroke
+                    )
+                }
             }
-
-            // Draw bright solid white outer illumination frame
-            drawPath(path = framePath, color = Color.White)
-
-            // Draw translucent inner preview window (12% white tint) so live camera feed remains clearly visible
-            val innerTopLeft = Offset(borderHoriz, borderVert)
-            val innerSize = androidx.compose.ui.geometry.Size(w - 2 * borderHoriz, h - 2 * borderVert)
-            val cornerRadius = CornerRadius(24.dp.toPx(), 24.dp.toPx())
-
-            drawRoundRect(
-                color = Color.White.copy(alpha = 0.12f),
-                topLeft = innerTopLeft,
-                size = innerSize,
-                cornerRadius = cornerRadius
-            )
-
-            // Inner subtle accent border
-            drawRoundRect(
-                color = Color.White.copy(alpha = 0.45f),
-                topLeft = innerTopLeft,
-                size = innerSize,
-                cornerRadius = cornerRadius,
-                style = Stroke(width = 2.dp.toPx())
-            )
-        }
-    }
+    )
 }
 
 @Composable
@@ -419,6 +474,7 @@ fun CameraScreen(viewModel: CameraViewModel = viewModel()) {
     val photoFormat by viewModel.photoFormat.collectAsStateWithLifecycle()
     val videoStandard by viewModel.videoStandard.collectAsStateWithLifecycle()
     val opticalStabilizationEnabled by viewModel.opticalStabilizationEnabled.collectAsStateWithLifecycle()
+    val autoFocusMode by viewModel.autoFocusMode.collectAsStateWithLifecycle()
 
     val captureMode by viewModel.captureMode.collectAsStateWithLifecycle()
     val isRecording by viewModel.isRecording.collectAsStateWithLifecycle()
@@ -465,12 +521,12 @@ fun CameraScreen(viewModel: CameraViewModel = viewModel()) {
     BackHandler(enabled = openProControl != null) { openProControl = null }
     BackHandler(enabled = isSettingsOpen) { viewModel.setSettingsOpen(false) }
 
-    LaunchedEffect(captureMode) {
+    SideEffect {
         if (!captureMode.isPro) openProControl = null
     }
 
     // A wide pill rotated sideways needs extra headroom so it never sits under the status bar.
-    val topControlsPadding by animateDpAsState(
+    val topControlsPadding = animateDpAsState(
         targetValue = if (isSidewaysRotation(buttonRotation)) 48.dp else 16.dp,
         animationSpec = tween(durationMillis = 300),
         label = "topControlsPadding"
@@ -498,6 +554,12 @@ fun CameraScreen(viewModel: CameraViewModel = viewModel()) {
     val showOisWarning = opticalStabilizationEnabled &&
         selectedCameraId != null &&
         !selectedLensSupportsOis
+    val selectedLensSupportsAf = remember(allCameras, selectedCameraId) {
+        selectedCameraId?.let { id ->
+            allCameras.firstOrNull { it.id == id }?.supportsAutoFocus
+        } ?: true
+    }
+    val showAfWarning = selectedCameraId != null && !selectedLensSupportsAf
     val isRawCaptureEnabled = captureMode.isPhoto &&
         photoFormat == PhotoFormat.JPEG_PLUS_RAW &&
         selectedLensSupportsRaw
@@ -508,7 +570,7 @@ fun CameraScreen(viewModel: CameraViewModel = viewModel()) {
 
     // Shutter flash visual feedback
     var isShutterFlashVisible by remember { mutableStateOf(false) }
-    val shutterFlashAlpha by animateFloatAsState(
+    val shutterFlashAlpha = animateFloatAsState(
         targetValue = if (isShutterFlashVisible) 0.85f else 0f,
         animationSpec = tween(durationMillis = 140),
         label = "shutterFlash"
@@ -548,15 +610,16 @@ fun CameraScreen(viewModel: CameraViewModel = viewModel()) {
     LaunchedEffect(lastCapturedMediaUri) {
         val uri = lastCapturedMediaUri
         if (uri != null) {
-            withContext(Dispatchers.IO) {
+            val bitmap = withContext(Dispatchers.IO) {
                 try {
-                    val bitmap = context.contentResolver.loadThumbnail(uri, Size(128, 128), null)
-                    withContext(Dispatchers.Main) {
-                        thumbnailBitmap = bitmap
-                    }
+                    context.contentResolver.loadThumbnail(uri, Size(128, 128), null)
                 } catch (e: Exception) {
                     Log.e("CameraScreen", "Could not load thumbnail for $uri", e)
+                    null
                 }
+            }
+            if (bitmap != null) {
+                thumbnailBitmap = bitmap
             }
         }
     }
@@ -751,6 +814,7 @@ fun CameraScreen(viewModel: CameraViewModel = viewModel()) {
                 isProMode = isProMode,
                 manualSettings = manualSettings,
                 opticalStabilizationEnabled = opticalStabilizationEnabled,
+                autoFocusMode = autoFocusMode,
                 captureController = captureController,
                 onHasFlashChanged = { hasPhysicalFlash ->
                     hasPhysicalFlashForSelectedCamera = hasPhysicalFlash
@@ -772,13 +836,16 @@ fun CameraScreen(viewModel: CameraViewModel = viewModel()) {
         )
 
         // 3. Shutter Snapshot White Flash Feedback Overlay
-        if (shutterFlashAlpha > 0.01f) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.White.copy(alpha = shutterFlashAlpha))
-            )
-        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .drawBehind {
+                    val alpha = shutterFlashAlpha.value
+                    if (alpha > 0.01f) {
+                        drawRect(Color.White.copy(alpha = alpha))
+                    }
+                }
+        )
 
         // 4. Pro wheel dismiss layer: tapping the preview closes the expanded wheel.
         if (openProControl != null) {
@@ -797,7 +864,8 @@ fun CameraScreen(viewModel: CameraViewModel = viewModel()) {
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .statusBarsPadding()
-                .padding(top = topControlsPadding, start = 16.dp),
+                .offset { IntOffset(0, topControlsPadding.value.roundToPx()) }
+                .padding(start = 16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
@@ -872,6 +940,9 @@ fun CameraScreen(viewModel: CameraViewModel = viewModel()) {
             if (showOisWarning) {
                 OisNotDetectedBadge()
             }
+            if (showAfWarning) {
+                AfNotDetectedBadge()
+            }
         }
 
         // 5. Top-Center Video Recording Timer Badge
@@ -881,7 +952,7 @@ fun CameraScreen(viewModel: CameraViewModel = viewModel()) {
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .statusBarsPadding()
-                    .padding(top = topControlsPadding)
+                    .offset { IntOffset(0, topControlsPadding.value.roundToPx()) }
                     .rotate(buttonRotation)
             )
         }
@@ -891,7 +962,8 @@ fun CameraScreen(viewModel: CameraViewModel = viewModel()) {
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .statusBarsPadding()
-                .padding(top = topControlsPadding, end = 16.dp),
+                .offset { IntOffset(0, topControlsPadding.value.roundToPx()) }
+                .padding(end = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -1140,11 +1212,13 @@ fun CameraScreen(viewModel: CameraViewModel = viewModel()) {
                 isMirrored = currentFacingIsMirrored,
                 noCrop = currentFacingNoCrop,
                 opticalStabilizationEnabled = opticalStabilizationEnabled,
+                autoFocusMode = autoFocusMode,
                 videoStandard = videoStandard,
                 onToggleShowHidden = { viewModel.toggleShowHidden(activeFacing) },
                 onToggleIsMirrored = { viewModel.toggleIsMirrored(activeFacing) },
                 onToggleNoCrop = { viewModel.toggleNoCrop(activeFacing) },
                 onToggleOpticalStabilization = { viewModel.toggleOpticalStabilization() },
+                onAutoFocusModeChange = { viewModel.setAutoFocusMode(it) },
                 onVideoStandardChange = { viewModel.setVideoStandard(it) },
                 onToggleCameraEnabled = { id -> viewModel.toggleCameraEnabled(id) },
                 onDismissRequest = { viewModel.setSettingsOpen(false) },
@@ -1327,17 +1401,6 @@ fun CaptureShutterButton(
     onVideoStopClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val infiniteTransition = rememberInfiniteTransition(label = "pulse")
-    val pulseScale by infiniteTransition.animateFloat(
-        initialValue = 1f,
-        targetValue = 1.08f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(800, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "recordingPulse"
-    )
-
     when (captureMode) {
         CaptureMode.PHOTO, CaptureMode.PRO_PHOTO -> {
             Box(
@@ -1372,10 +1435,35 @@ fun CaptureShutterButton(
                     )
                 }
             } else {
+                val infiniteTransition = rememberInfiniteTransition(label = "pulse")
+                val pulseScale = infiniteTransition.animateFloat(
+                    initialValue = 1f,
+                    targetValue = 1.08f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(800, easing = FastOutSlowInEasing),
+                        repeatMode = RepeatMode.Reverse
+                    ),
+                    label = "recordingPulse"
+                )
                 Box(
                     modifier = modifier
                         .background(Color.Black.copy(alpha = 0.35f), CircleShape)
-                        .size((80 * pulseScale).dp)
+                        .layout { measurable, constraints ->
+                            val targetSize = (80 * pulseScale.value).dp.roundToPx()
+                            val width = targetSize.coerceIn(constraints.minWidth, constraints.maxWidth)
+                            val height = targetSize.coerceIn(constraints.minHeight, constraints.maxHeight)
+                            val placeable = measurable.measure(
+                                constraints.copy(
+                                    minWidth = width,
+                                    maxWidth = width,
+                                    minHeight = height,
+                                    maxHeight = height
+                                )
+                            )
+                            layout(width, height) {
+                                placeable.place(0, 0)
+                            }
+                        }
                         .border(4.dp, Color(0xFFE53935), CircleShape)
                         .clickable(onClick = onVideoStopClick),
                     contentAlignment = Alignment.Center
@@ -1450,7 +1538,7 @@ fun RecordingTimerBadge(
     modifier: Modifier = Modifier
 ) {
     val infiniteTransition = rememberInfiniteTransition(label = "timerDot")
-    val dotAlpha by infiniteTransition.animateFloat(
+    val dotAlpha = infiniteTransition.animateFloat(
         initialValue = 1f,
         targetValue = 0.2f,
         animationSpec = infiniteRepeatable(
@@ -1473,7 +1561,9 @@ fun RecordingTimerBadge(
             Box(
                 modifier = Modifier
                     .size(10.dp)
-                    .background(Color.Red.copy(alpha = dotAlpha), CircleShape)
+                    .drawBehind {
+                        drawCircle(color = Color.Red.copy(alpha = dotAlpha.value))
+                    }
             )
             val minutes = durationSeconds / 60
             val seconds = durationSeconds % 60
@@ -1609,6 +1699,12 @@ private const val FLASH_SETTLE_DELAY_MS = 25L
 private const val FLASH_DECISION_RESUME_DELAY_MS = 500L
 private const val AE_STATE_MAX_AGE_MS = 1_500L
 
+private class FocusPointResetKey {
+    var initialized = false
+    var mode: AutoFocusMode? = null
+    var manualFocus = false
+}
+
 private class CameraSessionHolder {
     var device: CameraDevice? = null
     var session: CameraCaptureSession? = null
@@ -1661,21 +1757,57 @@ private class CameraSessionHolder {
     var recordingStartTime: Long = 0L
     var videoRequestBuilder: CaptureRequest.Builder? = null
 
-    // Tap-to-focus / tap-to-meter state
+    // Tap-to-focus / tap-to-meter / AutoFocus mode state
     var onFocusStateChanged: ((Boolean) -> Unit)? = null
+    var onFocusOverlayChanged: ((FocusOverlayState) -> Unit)? = null
+    var onTrackingActiveChanged: ((Boolean) -> Unit)? = null
+    @Volatile var autoFocusMode: AutoFocusMode = AutoFocusMode.NORMAL
+    var isFrontCamera: Boolean = false
     var supportsAutoFocus: Boolean = false
     var supportsAfRegions: Boolean = false
     var supportsAeRegions: Boolean = false
     var afTriggerSupported: Boolean = false
+    var supportedFaceDetectModes: Set<Int> = emptySet()
     var tapAfMode: Int = CaptureRequest.CONTROL_AF_MODE_AUTO
     var continuousAfMode: Int = CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
     var videoAfMode: Int = CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
     var previewAfMode: Int = CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
-    var afRect: MeteringRectangle? = null
-    var aeRect: MeteringRectangle? = null
+    var maxAfRegions: Int = 1
+    var maxAeRegions: Int = 1
+    @Volatile var afRects: List<MeteringRectangle> = emptyList()
+    @Volatile var aeRects: List<MeteringRectangle> = emptyList()
     @Volatile var isAfLocked: Boolean = false
     @Volatile var isTapFocusActive: Boolean = false
     @Volatile private var afToken: Int = 0
+    @Volatile private var tapTriggerFrameNumber: Long = -1L
+    @Volatile private var awaitingTapAfStart: Boolean = false
+    private var noHardwareEyesFrameCount: Int = 0
+    @Volatile private var hardwareEyesUnavailable: Boolean = false
+    private var lastDynamicAfUpdateMs: Long = 0L
+    private var lastSentAfNorm: NormalizedRectF? = null
+
+    // Shared face selection/identity policy. Hardware faces and ML Kit fallback
+    // observations both feed this tracker, so selection survives detector changes.
+    private val faceTracker = FaceSelectionTracker()
+    private val faceStateLock = Any()
+    private var lastFaceObservations: List<FaceObservation> = emptyList()
+    private var lastFaceSource: String = "hw"
+    private var lastFaceUpdateMs: Long = 0L
+    private var lastFaceClearRequestMs: Long = 0L
+    private val lastFaceOverlayFaces = mutableListOf<DetectedFaceOverlay>()
+
+    // Focus hold while a selected target is temporarily absent. When the lens
+    // supports manual focus distance, the last focused distance is frozen with
+    // AF_MODE_OFF. Otherwise the last AF region is left untouched and target-driven
+    // region updates stop, which is the strongest generic Camera2 fallback.
+    private val focusHoldLock = Any()
+    @Volatile private var trackingFocusHold: Boolean = false
+    private var heldFocusDistance: Float? = null
+    @Volatile private var lastFocusedDistance: Float? = null
+
+    val analyzer: AutoFocusAnalyzer = AutoFocusAnalyzer { update ->
+        handleVisionUpdate(update)
+    }
 
     var context: Context? = null
     var cameraId: String = ""
@@ -1934,7 +2066,11 @@ private class CameraSessionHolder {
             builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
             builder.set(CaptureRequest.LENS_FOCUS_DISTANCE, focus)
             if (supportsAeRegions) {
-                aeRect?.let { builder.set(CaptureRequest.CONTROL_AE_REGIONS, arrayOf(it)) }
+                builder.set(
+                    CaptureRequest.CONTROL_AE_REGIONS,
+                    aeRects.takeIf { it.isNotEmpty() }?.toTypedArray()
+                        ?: CameraCoordinateMapper.ZERO_METERING_REGION
+                )
             }
         } else {
             applyFocusMetering(builder)
@@ -2001,6 +2137,10 @@ private class CameraSessionHolder {
         if (isProMode == proModeActive && manualSettings == settings) return
         isProMode = proModeActive
         manualSettings = settings
+        if (isManualFocusActive()) {
+            // Manual focus always wins over a tracking hold.
+            setTrackingFocusHold(false)
+        }
 
         if (isClosed || isRecording) return
         val builder = previewRequestBuilder ?: return
@@ -2019,6 +2159,7 @@ private class CameraSessionHolder {
 
     fun configureFocusCapabilities(chars: CameraCharacteristics) {
         val modes = chars.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES)?.toSet() ?: emptySet()
+        isFrontCamera = chars.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_FRONT
 
         supportsAutoFocus = modes.any {
             it == CaptureRequest.CONTROL_AF_MODE_AUTO ||
@@ -2044,23 +2185,168 @@ private class CameraSessionHolder {
             else -> continuousAfMode
         }
 
-        supportsAfRegions = supportsAutoFocus &&
-            (chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF) ?: 0) > 0
-        supportsAeRegions =
-            (chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE) ?: 0) > 0
+        maxAfRegions = (chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF) ?: 0).coerceAtLeast(0)
+        maxAeRegions = (chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE) ?: 0).coerceAtLeast(0)
+        supportsAfRegions = supportsAutoFocus && maxAfRegions > 0
+        supportsAeRegions = maxAeRegions > 0
+
+        supportedFaceDetectModes = chars
+            .get(CameraCharacteristics.STATISTICS_INFO_AVAILABLE_FACE_DETECT_MODES)
+            ?.toSet()
+            ?: emptySet()
+        noHardwareEyesFrameCount = 0
+        hardwareEyesUnavailable = false
+        syncAnalyzerHardwareCapabilities()
 
         previewAfMode = continuousAfMode
     }
 
-    fun applyFocusMetering(builder: CaptureRequest.Builder) {
-        if (supportsAutoFocus) {
-            builder.set(CaptureRequest.CONTROL_AF_MODE, previewAfMode)
+    private fun syncAnalyzerHardwareCapabilities() {
+        val hasHardwareFaces =
+            CaptureRequest.STATISTICS_FACE_DETECT_MODE_FULL in supportedFaceDetectModes ||
+                CaptureRequest.STATISTICS_FACE_DETECT_MODE_SIMPLE in supportedFaceDetectModes
+        val hasHardwareEyes =
+            !hardwareEyesUnavailable &&
+                CaptureRequest.STATISTICS_FACE_DETECT_MODE_FULL in supportedFaceDetectModes
+        analyzer.setHardwareCapabilities(
+            providesFaces = hasHardwareFaces,
+            providesEyes = hasHardwareEyes
+        )
+    }
+
+    private fun desiredFaceDetectMode(): Int {
+        if (isManualFocusActive()) return CaptureRequest.STATISTICS_FACE_DETECT_MODE_OFF
+        if (autoFocusMode != AutoFocusMode.FACE_DETECTION &&
+            autoFocusMode != AutoFocusMode.EYE_TRACKING
+        ) {
+            return CaptureRequest.STATISTICS_FACE_DETECT_MODE_OFF
         }
+        return when {
+            CaptureRequest.STATISTICS_FACE_DETECT_MODE_FULL in supportedFaceDetectModes ->
+                CaptureRequest.STATISTICS_FACE_DETECT_MODE_FULL
+            CaptureRequest.STATISTICS_FACE_DETECT_MODE_SIMPLE in supportedFaceDetectModes ->
+                CaptureRequest.STATISTICS_FACE_DETECT_MODE_SIMPLE
+            else -> CaptureRequest.STATISTICS_FACE_DETECT_MODE_OFF
+        }
+    }
+
+    fun updateAutoFocusMode(mode: AutoFocusMode) {
+        if (autoFocusMode == mode) return
+        autoFocusMode = mode
+        analyzer.setMode(mode)
+        lastSentAfNorm = null
+        noHardwareEyesFrameCount = 0
+        hardwareEyesUnavailable = false
+        syncAnalyzerHardwareCapabilities()
+
+        afToken++
+        val wasTapActive = isTapFocusActive
+        isTapFocusActive = false
+        isAfLocked = false
+        awaitingTapAfStart = false
+        tapTriggerFrameNumber = -1L
+        setTrackingFocusHold(false)
+        synchronized(faceStateLock) {
+            faceTracker.reset()
+            lastFaceObservations = emptyList()
+            lastFaceUpdateMs = 0L
+            lastFaceOverlayFaces.clear()
+        }
+        afRects = emptyList()
+        aeRects = emptyList()
+
+        notifyFocusState(false)
+        publishFocusOverlay(FocusOverlayState.EMPTY)
+        notifyTrackingActive(false)
+
+        if (isClosed || isManualFocusActive()) return
+        val sess = session ?: return
+        val builder = (if (isRecording) videoRequestBuilder else previewRequestBuilder) ?: return
+        try {
+            if (supportsAutoFocus) {
+                previewAfMode = if (isRecording) videoAfMode else continuousAfMode
+                applyFocusMetering(builder)
+                if (wasTapActive && afTriggerSupported) {
+                    builder.set(
+                        CaptureRequest.CONTROL_AF_TRIGGER,
+                        CaptureRequest.CONTROL_AF_TRIGGER_CANCEL
+                    )
+                    sess.capture(builder.build(), null, backgroundHandler)
+                    builder.set(
+                        CaptureRequest.CONTROL_AF_TRIGGER,
+                        CaptureRequest.CONTROL_AF_TRIGGER_IDLE
+                    )
+                }
+            } else {
+                applyFocusMetering(builder)
+            }
+            sess.setRepeatingRequest(
+                builder.build(),
+                createRepeatingCallback(forRecording = isRecording),
+                backgroundHandler
+            )
+        } catch (e: Exception) {
+            Log.e("Camera2Preview", "Failed to update autofocus mode", e)
+        }
+    }
+
+    fun clearObjectTracking() {
+        analyzer.clearObjectTracking()
+        setTrackingFocusHold(false)
+        lastSentAfNorm = null
+        notifyTrackingActive(false)
+        publishFocusOverlay(FocusOverlayState.EMPTY)
+        val handler = backgroundHandler
+        if (handler != null) {
+            handler.post {
+                if (!isClosed) clearDynamicFocusRegions()
+            }
+        } else {
+            clearDynamicFocusRegions()
+        }
+    }
+
+    fun clearFaceSelection() {
+        val now = SystemClock.elapsedRealtime()
+        val snapshot = synchronized(faceStateLock) {
+            faceTracker.clearSelection()
+            faceTracker.snapshot(now)
+        }
+        applyFaceSnapshot(snapshot, now, forceRegionUpdate = true)
+    }
+
+    fun applyFocusMetering(builder: CaptureRequest.Builder) {
+        val hold = trackingFocusHold
+        val heldDistance = synchronized(focusHoldLock) {
+            if (hold) heldFocusDistance else null
+        }
+        if (supportsAutoFocus) {
+            if (hold && heldDistance != null) {
+                // Freeze the lens at the last well-focused distance. This is an
+                // internal hold only; the user's manual-focus setting is unchanged.
+                builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
+                builder.set(CaptureRequest.LENS_FOCUS_DISTANCE, heldDistance)
+            } else {
+                builder.set(CaptureRequest.CONTROL_AF_MODE, previewAfMode)
+            }
+        }
+        // Keep the last target regions during a hold. When the lens cannot freeze a
+        // focus distance, target-region updates stop and leaving the last AF request
+        // untouched is the closest generic approximation of holding focus. Clearing
+        // regions here would let continuous AF fall back to the whole frame.
         if (supportsAfRegions) {
-            afRect?.let { builder.set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(it)) }
+            val regions = afRects.takeIf { it.isNotEmpty() }?.toTypedArray()
+                ?: CameraCoordinateMapper.ZERO_METERING_REGION
+            builder.set(CaptureRequest.CONTROL_AF_REGIONS, regions)
         }
         if (supportsAeRegions) {
-            aeRect?.let { builder.set(CaptureRequest.CONTROL_AE_REGIONS, arrayOf(it)) }
+            val regions = aeRects.takeIf { it.isNotEmpty() }?.toTypedArray()
+                ?: CameraCoordinateMapper.ZERO_METERING_REGION
+            builder.set(CaptureRequest.CONTROL_AE_REGIONS, regions)
+        }
+        val fdMode = desiredFaceDetectMode()
+        if (fdMode in supportedFaceDetectModes) {
+            builder.set(CaptureRequest.STATISTICS_FACE_DETECT_MODE, fdMode)
         }
     }
 
@@ -2081,22 +2367,543 @@ private class CameraSessionHolder {
         }
 
     fun updateAFState(result: TotalCaptureResult) {
-        if (!supportsAutoFocus || !isTapFocusActive) return
-        when (result.get(CaptureResult.CONTROL_AF_STATE)) {
-            CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED,
-            CaptureResult.CONTROL_AF_STATE_PASSIVE_FOCUSED -> {
+        if (!supportsAutoFocus) return
+        if (isManualFocusActive()) return
+
+        val afState = result.get(CaptureResult.CONTROL_AF_STATE)
+        val afMode = result.get(CaptureResult.CONTROL_AF_MODE)
+
+        if (afState == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED ||
+            afState == CaptureResult.CONTROL_AF_STATE_PASSIVE_FOCUSED
+        ) {
+            val distance = result.get(CaptureResult.LENS_FOCUS_DISTANCE)
+            if (distance != null && distance.isFinite() && distance >= 0f) {
+                lastFocusedDistance = distance
+            }
+        }
+
+        if (isTapFocusActive) {
+            if (awaitingTapAfStart) return
+            if (tapTriggerFrameNumber > 0L && result.frameNumber < tapTriggerFrameNumber) return
+
+            val locked = afState == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED ||
+                (afState == CaptureResult.CONTROL_AF_STATE_PASSIVE_FOCUSED &&
+                    afMode != CaptureRequest.CONTROL_AF_MODE_AUTO)
+
+            if (locked) {
                 if (!isAfLocked) {
                     isAfLocked = true
                     notifyFocusState(true)
                     val token = afToken
                     backgroundHandler?.postDelayed({
-                        if (token == afToken && isAfLocked) {
+                        if (token == afToken && isTapFocusActive) {
                             resetToContinuousFocus()
                         }
                     }, 3000)
                 }
+            } else if (afState == CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED) {
+                isAfLocked = false
+                notifyFocusState(false)
+                val token = afToken
+                backgroundHandler?.postDelayed({
+                    if (token == afToken && isTapFocusActive) {
+                        resetToContinuousFocus()
+                    }
+                }, 800)
             }
-            else -> Unit
+            return
+        }
+
+        val passiveLocked = afState == CaptureResult.CONTROL_AF_STATE_PASSIVE_FOCUSED ||
+            afState == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED
+        isAfLocked = passiveLocked
+
+        if (autoFocusMode == AutoFocusMode.FACE_DETECTION ||
+            autoFocusMode == AutoFocusMode.EYE_TRACKING
+        ) {
+            handleHardwareFaces(result)
+        }
+    }
+
+    private fun handleHardwareFaces(result: TotalCaptureResult) {
+        val hasHardwareFaces =
+            CaptureRequest.STATISTICS_FACE_DETECT_MODE_FULL in supportedFaceDetectModes ||
+                CaptureRequest.STATISTICS_FACE_DETECT_MODE_SIMPLE in supportedFaceDetectModes
+        if (!hasHardwareFaces) return
+
+        val faces = result.get(CaptureResult.STATISTICS_FACES)
+            ?.filter { it.bounds.width() > 0 && it.bounds.height() > 0 }
+            ?: emptyList()
+        val now = SystemClock.elapsedRealtime()
+
+        if (autoFocusMode == AutoFocusMode.EYE_TRACKING && faces.isNotEmpty()) {
+            val anyValidEye = faces.any { face ->
+                isEyePointInsideBounds(face.leftEyePosition, face.bounds) ||
+                    isEyePointInsideBounds(face.rightEyePosition, face.bounds)
+            }
+            if (!anyValidEye) {
+                noHardwareEyesFrameCount++
+                if (noHardwareEyesFrameCount >= 4 && !hardwareEyesUnavailable) {
+                    hardwareEyesUnavailable = true
+                    syncAnalyzerHardwareCapabilities()
+                }
+                if (hardwareEyesUnavailable) {
+                    // ML Kit fallback drives the overlay and eye AF regions.
+                    return
+                }
+            } else {
+                noHardwareEyesFrameCount = 0
+                if (hardwareEyesUnavailable) {
+                    hardwareEyesUnavailable = false
+                    syncAnalyzerHardwareCapabilities()
+                }
+            }
+        }
+
+        val mapper = buildCoordinateMapper()
+        val observations = if (mapper == null) {
+            emptyList()
+        } else {
+            faces.mapNotNull { face ->
+                val b = face.bounds
+                val normBounds = mapper.sensorBoundsToViewNormRect(b.left, b.top, b.right, b.bottom)
+                    ?: return@mapNotNull null
+                val leftEye = if (isEyePointInsideBounds(face.leftEyePosition, b)) {
+                    face.leftEyePosition?.let { mapper.sensorPointToViewNorm(it.x.toFloat(), it.y.toFloat()) }
+                } else null
+                val rightEye = if (isEyePointInsideBounds(face.rightEyePosition, b)) {
+                    face.rightEyePosition?.let { mapper.sensorPointToViewNorm(it.x.toFloat(), it.y.toFloat()) }
+                } else null
+                FaceObservation(
+                    detectorId = face.id,
+                    bounds = normBounds,
+                    leftEye = leftEye,
+                    rightEye = rightEye
+                )
+            }
+        }
+        applyFaceObservations(observations, "hw", now)
+    }
+
+    private fun isEyePointInsideBounds(point: android.graphics.Point?, bounds: android.graphics.Rect): Boolean {
+        if (point == null) return false
+        if (point.x == -1000 && point.y == -1000) return false
+        val padX = (bounds.width() * 0.12f).toInt()
+        val padY = (bounds.height() * 0.12f).toInt()
+        return point.x >= bounds.left - padX &&
+            point.x <= bounds.right + padX &&
+            point.y >= bounds.top - padY &&
+            point.y <= bounds.bottom + padY
+    }
+
+    private fun applyFaceObservations(
+        observations: List<FaceObservation>,
+        source: String,
+        nowMs: Long
+    ) {
+        val snapshot = synchronized(faceStateLock) {
+            lastFaceObservations = observations
+            lastFaceSource = source
+            lastFaceUpdateMs = nowMs
+            faceTracker.update(observations, nowMs, source)
+        }
+        applyFaceSnapshot(snapshot, nowMs, forceRegionUpdate = false)
+    }
+
+    private fun applyFaceSnapshot(
+        snapshot: FaceTrackingSnapshot,
+        nowMs: Long,
+        forceRegionUpdate: Boolean
+    ) {
+        if (isClosed || isManualFocusActive()) return
+        val mode = autoFocusMode
+        if (mode != AutoFocusMode.FACE_DETECTION && mode != AutoFocusMode.EYE_TRACKING) return
+
+        val overlays = snapshot.faces.map { face ->
+            DetectedFaceOverlay(
+                id = face.id,
+                bounds = face.bounds,
+                leftEye = face.leftEye,
+                rightEye = face.rightEye,
+                isPrimary = face.isPrimary,
+                isSelected = face.isSelected
+            )
+        }
+        synchronized(faceStateLock) {
+            lastFaceOverlayFaces.clear()
+            lastFaceOverlayFaces.addAll(overlays)
+        }
+
+        val visibleSelected = snapshot.faces.filter { it.isSelected }
+        val anySelection = snapshot.selectedCount > 0
+        val activeFaces = when {
+            anySelection -> visibleSelected
+            snapshot.faces.isNotEmpty() -> snapshot.faces.filter { it.isPrimary }
+            else -> emptyList()
+        }
+        val holdFocus = anySelection && visibleSelected.isEmpty() && snapshot.missingSelectedCount > 0
+
+        var activeEye: NormalizedPointF? = null
+        var secondaryEye: NormalizedPointF? = null
+        if (mode == AutoFocusMode.EYE_TRACKING && activeFaces.isNotEmpty()) {
+            val primaryFace = activeFaces.firstOrNull { it.isPrimary } ?: activeFaces.first()
+            val chosen = chooseFaceEye(primaryFace)
+            activeEye = chosen
+            secondaryEye = when {
+                chosen == null || chosen === primaryFace.leftEye -> primaryFace.rightEye
+                else -> primaryFace.leftEye
+            }
+        }
+
+        val overlay = FocusOverlayState(
+            faces = overlays,
+            activeEye = activeEye,
+            secondaryEye = secondaryEye,
+            isAfLocked = isAfLocked,
+            selectedFaceCount = snapshot.selectedCount,
+            missingSelectedFaceCount = snapshot.missingSelectedCount,
+            isHoldingFocus = holdFocus
+        )
+        publishFocusOverlay(overlay)
+
+        if (holdFocus) {
+            // A selected face is temporarily undetected. Do not hand focus to an
+            // unselected face; retain the last focus distance until it returns.
+            setTrackingFocusHold(true)
+            return
+        }
+
+        val wasHoldingFocus = trackingFocusHold
+        setTrackingFocusHold(false)
+        if (activeFaces.isEmpty()) {
+            // Either there are no faces, or every selected face has exceeded the
+            // retention window. In both cases unselected faces must not steal focus.
+            if ((wasHoldingFocus || nowMs - lastFaceClearRequestMs >= 250L) &&
+                (lastSentAfNorm != null || afRects.isNotEmpty() || aeRects.isNotEmpty() ||
+                    wasHoldingFocus)
+            ) {
+                lastFaceClearRequestMs = nowMs
+                runOnCameraThread {
+                    if (!isClosed && autoFocusMode == mode && !isManualFocusActive() && !isTapFocusActive) {
+                        clearDynamicFocusRegions()
+                    }
+                }
+            }
+            return
+        }
+
+        val afTargets = mutableListOf<NormalizedRectF>()
+        val aeTargets = mutableListOf<NormalizedRectF>()
+        for (face in activeFaces) {
+            aeTargets += face.bounds
+            if (mode == AutoFocusMode.EYE_TRACKING) {
+                val eye = chooseFaceEye(face)
+                if (eye != null) {
+                    afTargets += eyeFocusRect(face, eye)
+                } else {
+                    afTargets += face.bounds
+                }
+            } else {
+                afTargets += face.bounds
+            }
+        }
+        // Releasing a hold that used AF_MODE_OFF must always push a fresh request,
+        // even when the returning face produced the same meter rectangles as before.
+        updateMultiZoneFocusRegions(
+            afTargets,
+            aeTargets,
+            mode,
+            nowMs,
+            forceRegionUpdate || wasHoldingFocus
+        )
+    }
+
+    private fun chooseFaceEye(face: com.example.cameraselect.capture.TrackedFace): NormalizedPointF? {
+        val left = face.leftEye
+        val right = face.rightEye
+        if (left == null) return right
+        if (right == null) return left
+        val dLeft = kotlin.math.hypot(left.x - 0.5f, left.y - 0.5f)
+        val dRight = kotlin.math.hypot(right.x - 0.5f, right.y - 0.5f)
+        return if (dLeft <= dRight) left else right
+    }
+
+    private fun eyeFocusRect(
+        face: com.example.cameraselect.capture.TrackedFace,
+        eye: NormalizedPointF
+    ): NormalizedRectF {
+        val halfW = maxOf(face.bounds.width * 0.16f, 0.045f)
+        val halfH = maxOf(face.bounds.height * 0.13f, 0.045f)
+        return NormalizedRectF(
+            left = (eye.x - halfW).coerceIn(0f, 1f),
+            top = (eye.y - halfH).coerceIn(0f, 1f),
+            right = (eye.x + halfW).coerceIn(0f, 1f),
+            bottom = (eye.y + halfH).coerceIn(0f, 1f)
+        )
+    }
+
+    private fun updateMultiZoneFocusRegions(
+        afTargetsNorm: List<NormalizedRectF>,
+        aeTargetsNorm: List<NormalizedRectF>,
+        expectedMode: AutoFocusMode,
+        nowMs: Long,
+        force: Boolean
+    ) {
+        val mapper = buildCoordinateMapper() ?: return
+        val active = characteristics?.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return
+        val afPlan = if (supportsAfRegions) {
+            MeteringRegionPlanner.plan(afTargetsNorm, maxAfRegions)
+        } else emptyList()
+        val aePlan = if (supportsAeRegions) {
+            MeteringRegionPlanner.plan(aeTargetsNorm, maxAeRegions)
+        } else emptyList()
+
+        val newAf = afPlan.mapNotNull { norm ->
+            mapper.viewNormRectToSensorBounds(norm)?.let { sensor ->
+                CameraCoordinateMapper.createMeteringRectangle(active, sensor)
+            }
+        }
+        val newAe = aePlan.mapNotNull { norm ->
+            mapper.viewNormRectToSensorBounds(norm)?.let { sensor ->
+                CameraCoordinateMapper.createMeteringRectangle(active, sensor)
+            }
+        }
+
+        val changed = !meteringListsEquivalent(afRects, newAf) ||
+            !meteringListsEquivalent(aeRects, newAe)
+        if (!changed && !force) return
+        if (!force && nowMs - lastDynamicAfUpdateMs < 70L) return
+
+        lastDynamicAfUpdateMs = nowMs
+        lastSentAfNorm = afTargetsNorm.firstOrNull() ?: aeTargetsNorm.firstOrNull()
+        afRects = newAf
+        aeRects = newAe
+
+        runOnCameraThread {
+            if (isClosed || autoFocusMode != expectedMode || isManualFocusActive() ||
+                isTapFocusActive || trackingFocusHold
+            ) {
+                return@runOnCameraThread
+            }
+            val sess = session ?: return@runOnCameraThread
+            val builder = (if (isRecording) videoRequestBuilder else previewRequestBuilder)
+                ?: return@runOnCameraThread
+            try {
+                if (supportsAutoFocus) {
+                    previewAfMode = if (isRecording) videoAfMode else continuousAfMode
+                }
+                applyFocusMetering(builder)
+                builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
+                sess.setRepeatingRequest(
+                    builder.build(),
+                    createRepeatingCallback(forRecording = isRecording),
+                    backgroundHandler
+                )
+            } catch (e: Exception) {
+                Log.e("Camera2Preview", "Failed to update face focus regions", e)
+            }
+        }
+    }
+
+    private fun meteringListsEquivalent(
+        a: List<MeteringRectangle>,
+        b: List<MeteringRectangle>
+    ): Boolean {
+        if (a.size != b.size) return false
+        for (i in a.indices) {
+            if (a[i].rect != b[i].rect || a[i].meteringWeight != b[i].meteringWeight) return false
+        }
+        return true
+    }
+
+    private fun runOnCameraThread(block: () -> Unit) {
+        val handler = backgroundHandler
+        if (handler != null) handler.post(block) else block()
+    }
+
+    /**
+     * Enables or disables the internal focus hold. Enabling freezes the last focused
+     * lens distance when the lens supports manual focus; otherwise target-driven
+     * region updates simply stop and the last AF region is left intact.
+     */
+    private fun setTrackingFocusHold(enabled: Boolean) {
+        var frozeDistance = false
+        synchronized(focusHoldLock) {
+            if (enabled == trackingFocusHold) return
+            if (enabled) {
+                val distance = lastFocusedDistance?.takeIf {
+                    manualCapabilities.supportsManualFocus && it.isFinite() && it >= 0f
+                }
+                heldFocusDistance = distance
+                trackingFocusHold = true
+                frozeDistance = distance != null
+            } else {
+                val wasFrozen = heldFocusDistance != null
+                trackingFocusHold = false
+                heldFocusDistance = null
+                lastSentAfNorm = null
+                frozeDistance = wasFrozen
+            }
+        }
+        // Without a freezable lens distance the hold deliberately leaves the last
+        // repeating request (and therefore the last target AF state) untouched.
+        if (enabled && frozeDistance) {
+            runOnCameraThread {
+                if (isClosed || isManualFocusActive() || isTapFocusActive || !trackingFocusHold) {
+                    return@runOnCameraThread
+                }
+                val sess = session ?: return@runOnCameraThread
+                val builder = (if (isRecording) videoRequestBuilder else previewRequestBuilder)
+                    ?: return@runOnCameraThread
+                try {
+                    if (supportsAutoFocus) {
+                        previewAfMode = if (isRecording) videoAfMode else continuousAfMode
+                    }
+                    applyFocusMetering(builder)
+                    builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
+                    sess.setRepeatingRequest(
+                        builder.build(),
+                        createRepeatingCallback(forRecording = isRecording),
+                        backgroundHandler
+                    )
+                } catch (e: Exception) {
+                    Log.e("Camera2Preview", "Failed to hold tracked focus", e)
+                }
+            }
+        }
+    }
+
+    private fun handleVisionUpdate(update: AutoFocusAnalyzer.FocusVisionUpdate) {
+        if (isClosed || update.mode != autoFocusMode || isManualFocusActive()) return
+
+        // Face modes share one selection and multi-zone metering pipeline for both
+        // hardware detection and the ML Kit fallback.
+        if (update.mode == AutoFocusMode.FACE_DETECTION || update.mode == AutoFocusMode.EYE_TRACKING) {
+            val now = SystemClock.elapsedRealtime()
+            val observations = update.faces.map { face ->
+                FaceObservation(face.id, face.bounds, face.leftEye, face.rightEye)
+            }
+            applyFaceObservations(observations, "ml", now)
+            return
+        }
+
+        if (update.targetLost) {
+            setTrackingFocusHold(false)
+            notifyTrackingActive(false)
+            publishFocusOverlay(FocusOverlayState.EMPTY)
+            runOnCameraThread {
+                if (!isClosed && autoFocusMode == update.mode) clearDynamicFocusRegions()
+            }
+            return
+        }
+
+        val tracked = update.trackedObject
+        val searching = tracked?.isSearching == true
+        if (searching) {
+            setTrackingFocusHold(true)
+        } else if (update.targetAfRect != null) {
+            setTrackingFocusHold(false)
+        }
+        val overlay = FocusOverlayState(
+            faces = update.faces,
+            activeEye = update.activeEye,
+            secondaryEye = update.secondaryEye,
+            candidateObjects = update.candidateObjects,
+            trackedObject = tracked,
+            isAfLocked = isAfLocked,
+            isHoldingFocus = searching
+        )
+        notifyTrackingActive(tracked != null)
+        publishFocusOverlay(overlay)
+
+        if (searching) {
+            // Keep the target identity and focus hold, but stop target-region updates
+            // until the tracker reports a confirmed visible match again.
+            return
+        }
+
+        val targetNorm = update.targetAfRect
+        if (targetNorm != null) {
+            val mapper = buildCoordinateMapper() ?: return
+            val afBounds = mapper.viewNormRectToSensorBounds(targetNorm) ?: return
+            val aeBounds = (update.targetAeRect ?: targetNorm)
+                .let { mapper.viewNormRectToSensorBounds(it) }
+                ?: afBounds
+            runOnCameraThread {
+                if (!isClosed && update.mode == autoFocusMode && !isManualFocusActive() &&
+                    !isTapFocusActive && !trackingFocusHold
+                ) {
+                    maybeUpdateDynamicFocusRegions(afBounds, aeBounds, targetNorm)
+                }
+            }
+        } else if (lastSentAfNorm != null) {
+            runOnCameraThread {
+                if (!isClosed && update.mode == autoFocusMode && !isTapFocusActive) {
+                    clearDynamicFocusRegions()
+                }
+            }
+        }
+    }
+
+    private fun maybeUpdateDynamicFocusRegions(
+        afSensor: SensorBounds,
+        aeSensor: SensorBounds,
+        normRect: NormalizedRectF
+    ) {
+        if (trackingFocusHold) return
+        val active = characteristics?.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return
+        val sess = session ?: return
+        val builder = (if (isRecording) videoRequestBuilder else previewRequestBuilder) ?: return
+
+        val now = SystemClock.elapsedRealtime()
+        val prev = lastSentAfNorm
+        val movedEnough = prev == null ||
+            kotlin.math.abs(normRect.centerX - prev.centerX) >= 0.012f ||
+            kotlin.math.abs(normRect.centerY - prev.centerY) >= 0.012f ||
+            kotlin.math.abs(normRect.width - prev.width) >= 0.04f
+        val timeOk = (now - lastDynamicAfUpdateMs) >= 70L
+        if (prev != null && (!movedEnough || !timeOk)) return
+
+        lastDynamicAfUpdateMs = now
+        lastSentAfNorm = normRect
+        afRects = listOf(CameraCoordinateMapper.createMeteringRectangle(active, afSensor))
+        aeRects = listOf(CameraCoordinateMapper.createMeteringRectangle(active, aeSensor))
+
+        try {
+            if (supportsAutoFocus) {
+                previewAfMode = if (isRecording) videoAfMode else continuousAfMode
+            }
+            applyFocusMetering(builder)
+            builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
+            sess.setRepeatingRequest(
+                builder.build(),
+                createRepeatingCallback(forRecording = isRecording),
+                backgroundHandler
+            )
+        } catch (e: Exception) {
+            Log.e("Camera2Preview", "Failed to update dynamic focus regions", e)
+        }
+    }
+
+    private fun clearDynamicFocusRegions() {
+        lastSentAfNorm = null
+        afRects = emptyList()
+        aeRects = emptyList()
+        val sess = session ?: return
+        val builder = (if (isRecording) videoRequestBuilder else previewRequestBuilder) ?: return
+        try {
+            if (supportsAutoFocus) {
+                previewAfMode = if (isRecording) videoAfMode else continuousAfMode
+            }
+            applyFocusMetering(builder)
+            builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
+            sess.setRepeatingRequest(
+                builder.build(),
+                createRepeatingCallback(forRecording = isRecording),
+                backgroundHandler
+            )
+        } catch (e: Exception) {
+            Log.e("Camera2Preview", "Failed to clear dynamic focus regions", e)
         }
     }
 
@@ -2109,92 +2916,189 @@ private class CameraSessionHolder {
         }
     }
 
-    /**
-     * Maps a tap in view coordinates through the TextureView transform and the
-     * SurfaceTexture transform to normalized buffer coordinates.
-     */
-    private fun mapTapToBufferUv(
-        tapX: Float,
-        tapY: Float,
-        viewWidth: Int,
-        viewHeight: Int,
-        surfaceTexture: SurfaceTexture
-    ): Pair<Float, Float>? {
-        val inverse = Matrix()
-        if (!viewTransform.invert(inverse)) return null
-
-        val point = floatArrayOf(tapX, tapY)
-        inverse.mapPoints(point)
-
-        val s = point[0] / viewWidth
-        val t = point[1] / viewHeight
-        if (s < 0f || s > 1f || t < 0f || t > 1f) return null
-
-        val matrix = FloatArray(16)
-        try {
-            surfaceTexture.getTransformMatrix(matrix)
-        } catch (e: Exception) {
-            Log.w("Camera2Preview", "Could not read SurfaceTexture transform", e)
-            return s to t
+    private fun publishFocusOverlay(state: FocusOverlayState) {
+        val ctx = context
+        if (ctx != null) {
+            ContextCompat.getMainExecutor(ctx).execute { onFocusOverlayChanged?.invoke(state) }
+        } else {
+            onFocusOverlayChanged?.invoke(state)
         }
-        if (matrix.all { it == 0f }) return s to t
-
-        val w = matrix[3] * s + matrix[7] * t + matrix[15]
-        if (kotlin.math.abs(w) < 1e-6f) return s to t
-
-        val bufferU = (matrix[0] * s + matrix[4] * t + matrix[12]) / w
-        val bufferV = (matrix[1] * s + matrix[5] * t + matrix[13]) / w
-        return bufferU.coerceIn(0f, 1f) to bufferV.coerceIn(0f, 1f)
     }
 
-    private fun meteringRectAround(
-        active: android.graphics.Rect,
-        centerX: Float,
-        centerY: Float,
-        halfSize: Int
-    ): MeteringRectangle {
-        val left = (centerX - halfSize).toInt().coerceIn(active.left, active.right - 1)
-        val top = (centerY - halfSize).toInt().coerceIn(active.top, active.bottom - 1)
-        val right = (centerX + halfSize).toInt().coerceIn(left + 1, active.right)
-        val bottom = (centerY + halfSize).toInt().coerceIn(top + 1, active.bottom)
-        return MeteringRectangle(
-            left,
-            top,
-            right - left,
-            bottom - top,
-            MeteringRectangle.METERING_WEIGHT_MAX
+    private fun notifyTrackingActive(active: Boolean) {
+        val ctx = context
+        if (ctx != null) {
+            ContextCompat.getMainExecutor(ctx).execute { onTrackingActiveChanged?.invoke(active) }
+        } else {
+            onTrackingActiveChanged?.invoke(active)
+        }
+    }
+
+    private fun buildCoordinateMapper(): CameraCoordinateMapper? {
+        val view = textureView ?: return null
+        val chars = characteristics ?: return null
+        val active = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return null
+        val prev = previewSize ?: return null
+        val width = view.width
+        val height = view.height
+        if (width <= 0 || height <= 0) return null
+
+        val stMatrix = FloatArray(16)
+        try {
+            surfaceTexture?.getTransformMatrix(stMatrix)
+        } catch (_: Exception) {}
+
+        return CameraCoordinateMapper(
+            viewWidth = width,
+            viewHeight = height,
+            viewTransform = AffineTransform2D.fromAndroidMatrix(viewTransform),
+            surfaceTextureMatrix = stMatrix,
+            sensorOrientation = sensorOrientation,
+            isFrontCamera = isFrontCamera,
+            activeArray = SensorBounds(active),
+            previewWidth = prev.width,
+            previewHeight = prev.height
         )
     }
 
     /**
-     * Applies AF + AE metering at the tapped point. Returns false when the tap
-     * falls outside the visible preview (e.g. the letterbox bars in no-crop mode).
+     * Applies AF + AE metering (or object/face/eye selection) at the tapped point.
+     * Returns false when the tap falls outside the visible preview (e.g. letterbox
+     * bars in no-crop mode) or while manual focus is active.
      */
+    private fun toggleFaceSelectionAt(normX: Float, normY: Float): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        if (!faceTracker.toggleSelectionAt(normX, normY, now)) return false
+
+        // Selecting a face replaces any in-progress point-tap AF lock.
+        isTapFocusActive = false
+        awaitingTapAfStart = false
+        tapTriggerFrameNumber = -1L
+        isAfLocked = false
+        afToken++
+        lastSentAfNorm = null
+        notifyFocusState(false)
+
+        val snapshot = faceTracker.snapshot(now)
+        applyFaceSnapshot(snapshot, now, forceRegionUpdate = true)
+        return true
+    }
+
     fun tapToFocus(tapX: Float, tapY: Float): Boolean {
-        // In manual focus a tap would only move metering; keep the chosen
-        // focus distance and let the user adjust it on the wheel.
         if (isManualFocusActive()) return false
         val view = textureView ?: return false
-        val st = surfaceTexture ?: return false
         val chars = characteristics ?: return false
         val active = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return false
-        val width = view.width
-        val height = view.height
-        if (width <= 0 || height <= 0) return false
+        val mapper = buildCoordinateMapper() ?: return false
+        val sensorPoint = mapper.viewPointToSensor(tapX, tapY) ?: return false
+        if (!supportsAutoFocus && !supportsAeRegions && autoFocusMode != AutoFocusMode.OBJECT_DETECTION) {
+            return false
+        }
 
-        val uv = mapTapToBufferUv(tapX, tapY, width, height, st) ?: return false
-        if (!supportsAutoFocus && !supportsAeRegions) return false
+        val normX = (tapX / view.width.toFloat()).coerceIn(0f, 1f)
+        val normY = (tapY / view.height.toFloat()).coerceIn(0f, 1f)
 
-        val centerX = active.left + uv.first * active.width()
-        val centerY = active.top + uv.second * active.height()
+        if (autoFocusMode == AutoFocusMode.OBJECT_DETECTION) {
+            setTrackingFocusHold(false)
+            val initialBox = analyzer.requestObjectTrackAt(normX, normY)
+            val afBounds = mapper.viewNormRectToSensorBounds(initialBox)
+            if (afBounds != null) {
+                afRects = listOf(CameraCoordinateMapper.createMeteringRectangle(active, afBounds))
+                aeRects = afRects
+            } else {
+                val shortSide = minOf(active.width(), active.height())
+                val afHalf = (shortSide * 0.08f).toInt().coerceAtLeast(1)
+                afRects = listOf(
+                    CameraCoordinateMapper.createMeteringRectangle(
+                        active, sensorPoint.first, sensorPoint.second, afHalf
+                    )
+                )
+                aeRects = afRects
+            }
+            val wasTapActive = isTapFocusActive
+            isTapFocusActive = false
+            isAfLocked = false
+            awaitingTapAfStart = false
+            tapTriggerFrameNumber = -1L
+            lastSentAfNorm = initialBox
+            lastDynamicAfUpdateMs = SystemClock.elapsedRealtime()
+            afToken++
+
+            notifyFocusState(false)
+            notifyTrackingActive(true)
+            publishFocusOverlay(
+                FocusOverlayState(
+                    trackedObject = TrackedObjectOverlay(
+                        bounds = initialBox,
+                        isActiveTarget = true,
+                        isFocused = false,
+                        isSearching = false
+                    ),
+                    isAfLocked = false
+                )
+            )
+
+            val builder = if (isRecording) videoRequestBuilder else previewRequestBuilder
+            val sess = session
+            if (builder != null && sess != null) {
+                try {
+                    if (supportsAutoFocus) {
+                        previewAfMode = if (isRecording) videoAfMode else continuousAfMode
+                        applyFocusMetering(builder)
+                        if (wasTapActive && afTriggerSupported) {
+                            builder.set(
+                                CaptureRequest.CONTROL_AF_TRIGGER,
+                                CaptureRequest.CONTROL_AF_TRIGGER_CANCEL
+                            )
+                            sess.capture(builder.build(), null, backgroundHandler)
+                        }
+                        builder.set(
+                            CaptureRequest.CONTROL_AF_TRIGGER,
+                            CaptureRequest.CONTROL_AF_TRIGGER_IDLE
+                        )
+                    } else {
+                        applyFocusMetering(builder)
+                    }
+                    sess.setRepeatingRequest(
+                        builder.build(),
+                        createRepeatingCallback(forRecording = isRecording),
+                        backgroundHandler
+                    )
+                } catch (e: Exception) {
+                    Log.e("Camera2Preview", "Failed to start object tracking AF", e)
+                }
+            }
+            return true
+        }
+
+        if (autoFocusMode == AutoFocusMode.FACE_DETECTION ||
+            autoFocusMode == AutoFocusMode.EYE_TRACKING
+        ) {
+            if (toggleFaceSelectionAt(normX, normY)) return true
+            // With at least one selected face, an empty-space tap must not pull
+            // focus or exposure away from the selection.
+            if (faceTracker.hasSelection) return true
+        }
+
+        setTrackingFocusHold(false)
         val shortSide = minOf(active.width(), active.height())
         val afHalf = (shortSide * 0.06f).toInt().coerceAtLeast(1)
         val aeHalf = (shortSide * 0.12f).toInt().coerceAtLeast(1)
 
-        afRect = meteringRectAround(active, centerX, centerY, afHalf)
-        aeRect = meteringRectAround(active, centerX, centerY, aeHalf)
+        afRects = listOf(
+            CameraCoordinateMapper.createMeteringRectangle(
+                active, sensorPoint.first, sensorPoint.second, afHalf
+            )
+        )
+        aeRects = listOf(
+            CameraCoordinateMapper.createMeteringRectangle(
+                active, sensorPoint.first, sensorPoint.second, aeHalf
+            )
+        )
         isAfLocked = false
         isTapFocusActive = supportsAutoFocus
+        awaitingTapAfStart = supportsAutoFocus && afTriggerSupported
+        tapTriggerFrameNumber = -1L
         afToken++
         val token = afToken
 
@@ -2212,7 +3116,33 @@ private class CameraSessionHolder {
                             CaptureRequest.CONTROL_AF_TRIGGER,
                             CaptureRequest.CONTROL_AF_TRIGGER_START
                         )
-                        sess.capture(builder.build(), null, backgroundHandler)
+                        sess.capture(
+                            builder.build(),
+                            object : CameraCaptureSession.CaptureCallback() {
+                                override fun onCaptureStarted(
+                                    session: CameraCaptureSession,
+                                    request: CaptureRequest,
+                                    timestamp: Long,
+                                    frameNumber: Long
+                                ) {
+                                    if (token == afToken) {
+                                        tapTriggerFrameNumber = frameNumber
+                                        awaitingTapAfStart = false
+                                    }
+                                }
+
+                                override fun onCaptureFailed(
+                                    session: CameraCaptureSession,
+                                    request: CaptureRequest,
+                                    failure: CaptureFailure
+                                ) {
+                                    if (token == afToken) {
+                                        awaitingTapAfStart = false
+                                    }
+                                }
+                            },
+                            backgroundHandler
+                        )
                         builder.set(
                             CaptureRequest.CONTROL_AF_TRIGGER,
                             CaptureRequest.CONTROL_AF_TRIGGER_IDLE
@@ -2228,6 +3158,7 @@ private class CameraSessionHolder {
                     backgroundHandler
                 )
             } catch (e: Exception) {
+                awaitingTapAfStart = false
                 Log.e("Camera2Preview", "Failed to apply tap to focus", e)
             }
 
@@ -2238,6 +3169,12 @@ private class CameraSessionHolder {
                         resetToContinuousFocus()
                     }
                 }, 2500)
+            } else if (supportsAeRegions) {
+                backgroundHandler?.postDelayed({
+                    if (token == afToken && !isTapFocusActive) {
+                        clearDynamicFocusRegions()
+                    }
+                }, 3000)
             }
         }
 
@@ -2247,6 +3184,8 @@ private class CameraSessionHolder {
     private fun resetToContinuousFocus() {
         isTapFocusActive = false
         isAfLocked = false
+        awaitingTapAfStart = false
+        tapTriggerFrameNumber = -1L
 
         val sess = session ?: return
         val builder = (if (isRecording) videoRequestBuilder else previewRequestBuilder) ?: return
@@ -2265,6 +3204,8 @@ private class CameraSessionHolder {
                         CaptureRequest.CONTROL_AF_TRIGGER_IDLE
                     )
                 }
+            } else {
+                applyFocusMetering(builder)
             }
             sess.setRepeatingRequest(
                 builder.build(),
@@ -3056,7 +3997,11 @@ private class CameraSessionHolder {
                 (manualSettings.focusDioptres ?: 0f).coerceIn(0f, maxFocus)
             )
             if (supportsAeRegions) {
-                aeRect?.let { builder.set(CaptureRequest.CONTROL_AE_REGIONS, arrayOf(it)) }
+                builder.set(
+                    CaptureRequest.CONTROL_AE_REGIONS,
+                    aeRects.takeIf { it.isNotEmpty() }?.toTypedArray()
+                        ?: CameraCoordinateMapper.ZERO_METERING_REGION
+                )
             }
         } else {
             applyFocusMetering(builder)
@@ -3370,9 +4315,18 @@ private class CameraSessionHolder {
         backgroundThread = null
         backgroundHandler = null
 
+        analyzer.close()
+
         afToken++
-        afRect = null
-        aeRect = null
+        setTrackingFocusHold(false)
+        faceTracker.reset()
+        lastFaceObservations = emptyList()
+        lastFocusedDistance = null
+        afRects = emptyList()
+        aeRects = emptyList()
+        lastSentAfNorm = null
+        awaitingTapAfStart = false
+        tapTriggerFrameNumber = -1L
         isTapFocusActive = false
         isAfLocked = false
         videoRequestBuilder = null
@@ -3397,6 +4351,7 @@ fun Camera2PreviewView(
     isProMode: Boolean = false,
     manualSettings: ManualCameraSettings = ManualCameraSettings(),
     opticalStabilizationEnabled: Boolean = true,
+    autoFocusMode: AutoFocusMode = AutoFocusMode.NORMAL,
     captureController: CameraCaptureController,
     onHasFlashChanged: (Boolean) -> Unit = {},
     onRawUnavailable: () -> Unit = {},
@@ -3414,7 +4369,7 @@ fun Camera2PreviewView(
         }
     }
 
-    LaunchedEffect(hasFlash) {
+    SideEffect {
         onHasFlashChanged(hasFlash)
     }
 
@@ -3468,12 +4423,10 @@ fun Camera2PreviewView(
             )
         }
 
-        LaunchedEffect(holder, isVideoMode) {
+        SideEffect {
             holder.isVideoMode = isVideoMode
-        }
-
-        LaunchedEffect(holder, isProMode, manualSettings) {
             holder.updateManualMode(isProMode, manualSettings)
+            holder.updateAutoFocusMode(autoFocusMode)
         }
 
         DisposableEffect(holder, isMirrored) {
@@ -3511,10 +4464,20 @@ fun Camera2PreviewView(
             holder.onFocusStateChanged = { locked ->
                 captureController.isFocusLockedState.value = locked
             }
+            holder.onFocusOverlayChanged = { overlay ->
+                captureController.focusOverlayState.value = overlay
+            }
+            holder.onTrackingActiveChanged = { active ->
+                captureController.isTrackingObjectState.value = active
+            }
             captureController.tapToFocusAction = { x, y -> holder.tapToFocus(x, y) }
+            captureController.clearObjectTrackingAction = { holder.clearObjectTracking() }
+            captureController.clearFaceSelectionAction = { holder.clearFaceSelection() }
             onDispose {
                 holder.onDarkSceneChanged = null
                 holder.onFocusStateChanged = null
+                holder.onFocusOverlayChanged = null
+                holder.onTrackingActiveChanged = null
                 holder.onManualCapabilitiesChanged = null
                 holder.onManualValuesChanged = null
                 captureController.takePhotoAction = null
@@ -3522,7 +4485,11 @@ fun Camera2PreviewView(
                 captureController.stopRecordingAction = null
                 captureController.isDarkSceneAction = null
                 captureController.tapToFocusAction = null
+                captureController.clearObjectTrackingAction = null
+                captureController.clearFaceSelectionAction = null
                 captureController.isFocusLockedState.value = false
+                captureController.isTrackingObjectState.value = false
+                captureController.focusOverlayState.value = FocusOverlayState.EMPTY
             }
         }
 
@@ -3531,13 +4498,32 @@ fun Camera2PreviewView(
         val ringScale = remember(cameraId, isNoCrop) { Animatable(1f) }
         val ringAlpha = remember(cameraId, isNoCrop) { Animatable(0f) }
         val view = LocalView.current
+        val isManualFocus = isProMode &&
+            manualSettings.manualFocus &&
+            captureController.manualCapabilitiesState.value.supportsManualFocus &&
+            manualSettings.focusDioptres != null
+
+        val resetKey = remember { FocusPointResetKey() }
+        SideEffect {
+            if (!resetKey.initialized ||
+                resetKey.mode != autoFocusMode ||
+                resetKey.manualFocus != isManualFocus
+            ) {
+                resetKey.initialized = true
+                resetKey.mode = autoFocusMode
+                resetKey.manualFocus = isManualFocus
+                if (autoFocusMode == AutoFocusMode.OBJECT_DETECTION || isManualFocus) {
+                    focusPoint = null
+                }
+            }
+        }
 
         LaunchedEffect(focusTick) {
             if (focusTick == 0) return@LaunchedEffect
             ringScale.snapTo(1.35f)
             ringAlpha.snapTo(1f)
             ringScale.animateTo(1f, tween(durationMillis = 260, easing = FastOutSlowInEasing))
-            delay(900)
+            delay(1300)
             ringAlpha.animateTo(0f, tween(durationMillis = 420))
             focusPoint = null
         }
@@ -3562,7 +4548,13 @@ fun Camera2PreviewView(
                                 return true
                             }
 
-                            override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {}
+                            override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {
+                                if (isAvailable && width > 0 && height > 0) {
+                                    holder.analyzer.maybeCaptureAndAnalyze(width, height) { bmp ->
+                                        getBitmap(bmp)
+                                    }
+                                }
+                            }
                         }
 
                         if (isAvailable && width > 0 && height > 0) {
@@ -3580,6 +4572,7 @@ fun Camera2PreviewView(
                         }
                         holder.updateFlash(flashMode)
                         holder.updateOpticalStabilization(opticalStabilizationEnabled)
+                        holder.updateAutoFocusMode(autoFocusMode)
                         holder.onRawUnavailable = onRawUnavailable
                         holder.updateRawCaptureEnabled(captureRaw)
                     }
@@ -3587,7 +4580,7 @@ fun Camera2PreviewView(
                 modifier = Modifier.fillMaxSize()
             )
 
-            // Transparent tap layer for tap-to-focus. Controls are drawn above it,
+            // Transparent tap layer for tap-to-focus / tap-to-track. Controls are drawn above it,
             // so taps on the UI never reach this layer.
             Box(
                 modifier = Modifier
@@ -3596,24 +4589,29 @@ fun Camera2PreviewView(
                         detectTapGestures { offset ->
                             captureController.isFocusLockedState.value = false
                             if (holder.tapToFocus(offset.x, offset.y)) {
-                                focusPoint = offset
-                                focusTick++
+                                if (holder.autoFocusMode != AutoFocusMode.OBJECT_DETECTION) {
+                                    focusPoint = offset
+                                    focusTick++
+                                }
                                 view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                             }
                         }
                     }
             )
 
-            val point = focusPoint
-            if (point != null) {
-                FocusRingOverlay(
-                    point = point,
-                    isLocked = captureController.isFocusLockedState,
-                    scale = ringScale,
-                    alpha = ringAlpha,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
+            AutoFocusVisualOverlay(
+                mode = autoFocusMode,
+                overlayState = captureController.focusOverlayState.value,
+                isManualFocus = isManualFocus,
+                tapPoint = focusPoint,
+                isFocusLocked = captureController.isFocusLockedState,
+                ringScale = ringScale,
+                ringAlpha = ringAlpha,
+                onClearObjectTracking = { captureController.clearObjectTracking() },
+                onClearFaceSelection = { captureController.clearFaceSelection() },
+                modifier = Modifier.fillMaxSize(),
+                buttonRotation = deviceRotationDegrees.toFloat()
+            )
         }
 
         DisposableEffect(cameraId, isNoCrop) {
@@ -3621,46 +4619,6 @@ fun Camera2PreviewView(
                 holder.close()
             }
         }
-    }
-}
-
-@Composable
-private fun FocusRingOverlay(
-    point: Offset,
-    isLocked: State<Boolean>,
-    scale: Animatable<Float, AnimationVector1D>,
-    alpha: Animatable<Float, AnimationVector1D>,
-    modifier: Modifier = Modifier
-) {
-    Canvas(modifier = modifier) {
-        val alphaValue = alpha.value
-        if (alphaValue <= 0.01f) return@Canvas
-
-        val ringColor = if (isLocked.value) Color(0xFFFFD700) else Color.White
-        val radius = 34.dp.toPx() * scale.value
-        val corner = CornerRadius(12.dp.toPx(), 12.dp.toPx())
-        val topLeft = Offset(point.x - radius, point.y - radius)
-        val ringSize = androidx.compose.ui.geometry.Size(radius * 2f, radius * 2f)
-
-        drawRoundRect(
-            color = Color.Black.copy(alpha = alphaValue * 0.35f),
-            topLeft = topLeft,
-            size = ringSize,
-            cornerRadius = corner,
-            style = Stroke(width = 5.dp.toPx())
-        )
-        drawRoundRect(
-            color = ringColor.copy(alpha = alphaValue),
-            topLeft = topLeft,
-            size = ringSize,
-            cornerRadius = corner,
-            style = Stroke(width = 2.dp.toPx())
-        )
-        drawCircle(
-            color = ringColor.copy(alpha = alphaValue * 0.9f),
-            radius = 2.dp.toPx(),
-            center = point
-        )
     }
 }
 

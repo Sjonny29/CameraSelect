@@ -2,6 +2,7 @@ package com.example.cameraselect.capture
 
 import android.net.Uri
 import androidx.compose.runtime.mutableStateOf
+import com.example.cameraselect.model.FocusOverlayState
 import com.example.cameraselect.model.ManualCameraSettings
 import com.example.cameraselect.model.ManualCapabilities
 import com.example.cameraselect.model.VideoStandard
@@ -12,9 +13,13 @@ class CameraCaptureController {
     var stopRecordingAction: ((onFinished: (Uri?) -> Unit) -> Unit)? = null
     var isDarkSceneAction: (() -> Boolean)? = null
     var tapToFocusAction: ((x: Float, y: Float) -> Boolean)? = null
+    var clearObjectTrackingAction: (() -> Unit)? = null
+    var clearFaceSelectionAction: (() -> Unit)? = null
 
     val isDarkSceneState = mutableStateOf(false)
     val isFocusLockedState = mutableStateOf(false)
+    val isTrackingObjectState = mutableStateOf(false)
+    val focusOverlayState = mutableStateOf(FocusOverlayState.EMPTY)
 
     /** Manual values selected in Pro mode. Lives here so they survive mode toggles. */
     val manualSettingsState = mutableStateOf(ManualCameraSettings())
@@ -48,4 +53,12 @@ class CameraCaptureController {
 
     fun tapToFocus(x: Float, y: Float): Boolean =
         tapToFocusAction?.invoke(x, y) ?: false
+
+    fun clearObjectTracking() {
+        clearObjectTrackingAction?.invoke()
+    }
+
+    fun clearFaceSelection() {
+        clearFaceSelectionAction?.invoke()
+    }
 }

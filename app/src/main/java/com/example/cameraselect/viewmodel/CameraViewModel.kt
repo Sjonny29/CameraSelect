@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import android.net.Uri
+import com.example.cameraselect.model.AutoFocusMode
 import com.example.cameraselect.model.CameraLensInfo
 import com.example.cameraselect.model.CaptureMode
 import com.example.cameraselect.model.FlashMode
@@ -55,6 +56,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private val _opticalStabilizationEnabled =
         MutableStateFlow(repository.getOpticalStabilizationEnabled())
     val opticalStabilizationEnabled: StateFlow<Boolean> = _opticalStabilizationEnabled.asStateFlow()
+
+    private val _autoFocusMode = MutableStateFlow(repository.getAutoFocusMode())
+    val autoFocusMode: StateFlow<AutoFocusMode> = _autoFocusMode.asStateFlow()
 
     private val _enabledCameraIds = MutableStateFlow<Set<String>>(emptySet())
     val enabledCameraIds: StateFlow<Set<String>> = _enabledCameraIds.asStateFlow()
@@ -161,6 +165,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val newValue = !_opticalStabilizationEnabled.value
         _opticalStabilizationEnabled.value = newValue
         repository.setOpticalStabilizationEnabled(newValue)
+    }
+
+    fun setAutoFocusMode(mode: AutoFocusMode) {
+        _autoFocusMode.value = mode
+        repository.setAutoFocusMode(mode)
     }
 
     /**

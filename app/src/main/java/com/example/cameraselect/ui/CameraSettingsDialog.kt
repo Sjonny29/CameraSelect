@@ -50,6 +50,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.cameraselect.model.AutoFocusMode
 import com.example.cameraselect.model.CameraLensInfo
 import com.example.cameraselect.model.LensFacing
 import com.example.cameraselect.model.VideoStandard
@@ -90,11 +91,13 @@ fun CameraSettingsDialog(
     isMirrored: Boolean,
     noCrop: Boolean,
     opticalStabilizationEnabled: Boolean,
+    autoFocusMode: AutoFocusMode,
     videoStandard: VideoStandard,
     onToggleShowHidden: () -> Unit,
     onToggleIsMirrored: () -> Unit,
     onToggleNoCrop: () -> Unit,
     onToggleOpticalStabilization: () -> Unit,
+    onAutoFocusModeChange: (AutoFocusMode) -> Unit,
     onVideoStandardChange: (VideoStandard) -> Unit,
     onToggleCameraEnabled: (String) -> Unit,
     onDismissRequest: () -> Unit,
@@ -237,7 +240,14 @@ fun CameraSettingsDialog(
                         isLandscape = isLandscape
                     )
 
-                    // 6. Show hidden lenses Toggle Row
+                    // 6. AutoFocus mode selector
+                    AutoFocusSettingRow(
+                        current = autoFocusMode,
+                        onModeSelected = onAutoFocusModeChange,
+                        isLandscape = isLandscape
+                    )
+
+                    // 7. Show hidden lenses Toggle Row
                     SettingToggleRow(
                         label = "Show hidden lenses",
                         checked = showHidden,
@@ -313,6 +323,49 @@ private fun RegionSettingRow(
     onStandardSelected: (VideoStandard) -> Unit,
     isLandscape: Boolean
 ) {
+    InlineDropdownSettingRow(
+        title = "Region",
+        currentLabel = current.label,
+        changeContentDescription = "Change region",
+        items = VideoStandard.entries,
+        selectedItem = current,
+        itemLabel = { it.label },
+        onItemSelected = onStandardSelected,
+        isLandscape = isLandscape
+    )
+}
+
+@Composable
+private fun AutoFocusSettingRow(
+    current: AutoFocusMode,
+    onModeSelected: (AutoFocusMode) -> Unit,
+    isLandscape: Boolean
+) {
+    InlineDropdownSettingRow(
+        title = "AutoFocus",
+        currentLabel = current.label,
+        changeContentDescription = "Change autofocus mode",
+        items = AutoFocusMode.entries,
+        selectedItem = current,
+        itemLabel = { it.label },
+        itemSubtitle = { it.description },
+        onItemSelected = onModeSelected,
+        isLandscape = isLandscape
+    )
+}
+
+@Composable
+private fun <T> InlineDropdownSettingRow(
+    title: String,
+    currentLabel: String,
+    changeContentDescription: String,
+    items: List<T>,
+    selectedItem: T,
+    itemLabel: (T) -> String,
+    onItemSelected: (T) -> Unit,
+    isLandscape: Boolean,
+    itemSubtitle: ((T) -> String)? = null
+) {
     var expanded by remember { mutableStateOf(false) }
 
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -324,7 +377,7 @@ private fun RegionSettingRow(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                text = "Region",
+                text = title,
                 fontSize = if (isLandscape) 16.sp else 20.sp,
                 fontWeight = FontWeight.Normal,
                 color = Color.White
@@ -350,13 +403,13 @@ private fun RegionSettingRow(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = current.label,
+                        text = currentLabel,
                         fontSize = if (isLandscape) 14.sp else 16.sp,
                         fontWeight = FontWeight.SemiBold
                     )
                     Icon(
                         imageVector = Icons.Default.ArrowDropDown,
-                        contentDescription = "Change region",
+                        contentDescription = changeContentDescription,
                         modifier = Modifier.size(24.dp),
                         tint = if (expanded) YellowAccent else Color.White
                     )
@@ -376,13 +429,14 @@ private fun RegionSettingRow(
                     .padding(vertical = 4.dp)
             ) {
                 Column {
-                    for (standard in VideoStandard.entries) {
-                        val isSelected = standard == current
+                    for (item in items) {
+                        val isSelected = item == selectedItem
+                        val subtitle = itemSubtitle?.invoke(item)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
-                                    onStandardSelected(standard)
+                                    onItemSelected(item)
                                     expanded = false
                                 }
                                 .padding(
@@ -392,16 +446,25 @@ private fun RegionSettingRow(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text(
-                                text = standard.label,
-                                fontSize = if (isLandscape) 14.sp else 16.sp,
-                                fontWeight = if (isSelected) {
-                                    FontWeight.Bold
-                                } else {
-                                    FontWeight.Normal
-                                },
-                                color = if (isSelected) YellowAccent else Color.White
-                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = itemLabel(item),
+                                    fontSize = if (isLandscape) 14.sp else 16.sp,
+                                    fontWeight = if (isSelected) {
+                                        FontWeight.Bold
+                                    } else {
+                                        FontWeight.Normal
+                                    },
+                                    color = if (isSelected) YellowAccent else Color.White
+                                )
+                                if (subtitle != null) {
+                                    Text(
+                                        text = subtitle,
+                                        fontSize = if (isLandscape) 11.sp else 12.sp,
+                                        color = Color.White.copy(alpha = 0.6f)
+                                    )
+                                }
+                            }
                             if (isSelected) {
                                 Icon(
                                     imageVector = Icons.Default.Check,
@@ -473,11 +536,13 @@ fun FrontCameraSettingsDialogPreview() {
             isMirrored = true,
             noCrop = false,
             opticalStabilizationEnabled = true,
+            autoFocusMode = AutoFocusMode.NORMAL,
             videoStandard = VideoStandard.NTSC,
             onToggleShowHidden = {},
             onToggleIsMirrored = {},
             onToggleNoCrop = {},
             onToggleOpticalStabilization = {},
+            onAutoFocusModeChange = {},
             onVideoStandardChange = {},
             onToggleCameraEnabled = {},
             onDismissRequest = {}
@@ -528,11 +593,13 @@ fun RearCameraSettingsDialogPreview() {
             isMirrored = false,
             noCrop = false,
             opticalStabilizationEnabled = true,
+            autoFocusMode = AutoFocusMode.OBJECT_DETECTION,
             videoStandard = VideoStandard.NTSC,
             onToggleShowHidden = {},
             onToggleIsMirrored = {},
             onToggleNoCrop = {},
             onToggleOpticalStabilization = {},
+            onAutoFocusModeChange = {},
             onVideoStandardChange = {},
             onToggleCameraEnabled = {},
             onDismissRequest = {}

@@ -16,5 +16,6 @@ data class CameraLensInfo(
     val focalLengthActual: Float,
     val displayName: String,
     val supportsRaw: Boolean = false,
-    val supportsOpticalStabilization: Boolean = false
+    val supportsOpticalStabilization: Boolean = false,
+    val supportsAutoFocus: Boolean = false
 )

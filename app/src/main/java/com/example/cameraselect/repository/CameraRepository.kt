@@ -9,6 +9,7 @@ import android.hardware.camera2.CaptureRequest
 import android.util.Log
 import androidx.core.content.edit
 import com.example.cameraselect.capture.CameraCaptureManager
+import com.example.cameraselect.model.AutoFocusMode
 import com.example.cameraselect.model.CameraLensInfo
 import com.example.cameraselect.model.FlashMode
 import com.example.cameraselect.model.LensFacing
@@ -39,6 +40,7 @@ class CameraRepository(private val context: Context) {
         val eq35mm: Int,
         val supportsRaw: Boolean,
         val supportsOpticalStabilization: Boolean,
+        val supportsAutoFocus: Boolean,
     )
 
     @SuppressLint("MissingPermission")
@@ -118,6 +120,13 @@ class CameraRepository(private val context: Context) {
                 characteristics.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)
                     ?.contains(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON) == true
 
+            val afModes = characteristics.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES)?.toSet() ?: emptySet()
+            val supportsAutoFocus = afModes.any {
+                it == CaptureRequest.CONTROL_AF_MODE_AUTO ||
+                it == CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE ||
+                it == CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
+            }
+
             rawList.add(
                 RawCameraData(
                     id = id,
@@ -126,7 +135,8 @@ class CameraRepository(private val context: Context) {
                     focalLengthActual = actualFocal,
                     eq35mm = eq35mm,
                     supportsRaw = CameraCaptureManager.supportsRawCapture(characteristics),
-                    supportsOpticalStabilization = supportsOpticalStabilization
+                    supportsOpticalStabilization = supportsOpticalStabilization,
+                    supportsAutoFocus = supportsAutoFocus
                 )
             )
 
@@ -177,7 +187,8 @@ class CameraRepository(private val context: Context) {
                         focalLengthActual = raw.focalLengthActual,
                         displayName = displayName,
                         supportsRaw = raw.supportsRaw,
-                        supportsOpticalStabilization = raw.supportsOpticalStabilization
+                        supportsOpticalStabilization = raw.supportsOpticalStabilization,
+                        supportsAutoFocus = raw.supportsAutoFocus
                     )
                 )
             }
@@ -351,6 +362,13 @@ class CameraRepository(private val context: Context) {
 
     fun setOpticalStabilizationEnabled(enabled: Boolean) {
         prefs.edit { putBoolean("optical_stabilization_enabled", enabled) }
+    }
+
+    fun getAutoFocusMode(): AutoFocusMode =
+        AutoFocusMode.fromName(prefs.getString("autofocus_mode", null))
+
+    fun setAutoFocusMode(mode: AutoFocusMode) {
+        prefs.edit { putString("autofocus_mode", mode.name) }
     }
 
     private fun facingKey(prefix: String, facing: LensFacing): String =
